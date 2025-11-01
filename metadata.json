@@ -1,0 +1,8 @@
+{
+  "name": "Corona Field Visit Manager",
+  "description": "A web application for Corona Chocolate company to manage field visits, sales representatives, customers, and track KPIs for supervisors.",
+  "requestFramePermissions": [
+    "geolocation",
+    "camera"
+  ]
+}
