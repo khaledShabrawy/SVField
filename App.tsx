@@ -10,14 +10,18 @@ import Login from './components/Login'; // New Login component
 import VisitDetailsScreen from './components/VisitDetailsScreen'; // New Visit Details component
 import LiveMap from './components/LiveMap'; // New Live Map component
 import AIChatAssistant from './components/AIChatAssistant'; // New AI Chat Assistant
+import SupervisorDashboard from './components/SupervisorDashboard'; // New Supervisor Dashboard
+import AdminPanel from './components/AdminPanel'; // New Admin Panel
 import { AuthStatus, View, User } from './types';
+import { dataService } from './services/dataService';
 
 const App: React.FC = () => {
   const [authStatus, setAuthStatus] = useState<AuthStatus>(AuthStatus.Unauthenticated);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
-  const [activeView, setActiveView] = useState<View>(View.Dashboard);
+  const [activeView, setActiveView] = useState<View>(View.Login); // Default to login screen
   const [selectedVisitId, setSelectedVisitId] = useState<string | null>(null);
   const [isAIChatOpen, setIsAIChatOpen] = useState(false);
+  const [selectedSupervisorIdForDashboard, setSelectedSupervisorIdForDashboard] = useState<string | null>(null);
 
 
   // Simulate initial auth check (e.g., check for token in localStorage)
@@ -30,13 +34,40 @@ const App: React.FC = () => {
   const handleLoginSuccess = (user: User) => {
     setCurrentUser(user);
     setAuthStatus(AuthStatus.Authenticated);
-    setActiveView(View.Dashboard); // Redirect to dashboard after login
+    if (user.role === 'admin') {
+      setActiveView(View.Dashboard);
+    } else if (user.role === 'supervisor') {
+      setActiveView(View.SupervisorDashboard);
+      setSelectedSupervisorIdForDashboard(user.supervisorId || user.id); // Assuming supervisorId is their own ID
+    } else {
+      setActiveView(View.Visits); // Sales reps go to visits
+    }
   };
 
-  const handleLogout = () => {
-    setCurrentUser(null);
-    setAuthStatus(AuthStatus.Unauthenticated);
-    setActiveView(View.Login);
+  const handleLogout = async () => {
+    try {
+      await dataService.logout();
+      setCurrentUser(null);
+      setAuthStatus(AuthStatus.Unauthenticated);
+      setActiveView(View.Login);
+      setSelectedSupervisorIdForDashboard(null); // Clear selected supervisor on logout
+    } catch (error) {
+      console.error('Error during logout:', error);
+      // Even if logout fails on backend, clear client-side session for UX
+      setCurrentUser(null);
+      setAuthStatus(AuthStatus.Unauthenticated);
+      setActiveView(View.Login);
+      setSelectedSupervisorIdForDashboard(null);
+    }
+  };
+
+  const handleSelectView = (view: View, supervisorId?: string) => {
+    setActiveView(view);
+    if (view === View.SupervisorDashboard && supervisorId) {
+      setSelectedSupervisorIdForDashboard(supervisorId);
+    } else if (view !== View.SupervisorDashboard) {
+      setSelectedSupervisorIdForDashboard(null);
+    }
   };
 
   const handleSelectVisit = (visitId: string) => {
@@ -53,13 +84,20 @@ const App: React.FC = () => {
       case View.Dashboard:
         return <Dashboard />;
       case View.Visits:
-        return <VisitsScreen onSelectView={setActiveView} onSelectVisit={handleSelectVisit} />;
+        return <VisitsScreen onSelectView={handleSelectView} onSelectVisit={handleSelectVisit} />;
       case View.Customers:
-        return <CustomerList onSelectView={setActiveView} />;
-      case View.Supervisors:
-        return <SupervisorRepManagement onSelectView={setActiveView} />;
+        return <CustomerList onSelectView={handleSelectView} />;
+      case View.Supervisors: // This is the read-only list for all users
+        return <SupervisorRepManagement onSelectView={handleSelectView} />;
       case View.LiveMap:
         return <LiveMap />;
+      case View.SupervisorDashboard:
+        if (selectedSupervisorIdForDashboard) {
+          return <SupervisorDashboard supervisorId={selectedSupervisorIdForDashboard} onBack={() => handleSelectView(View.Dashboard)} />;
+        }
+        return <div className="text-center text-red-500 p-4">لم يتم تحديد مشرف لعرض لوحة المتابعة.</div>;
+      case View.AdminPanel: // New Admin Panel view
+        return <AdminPanel />;
       default:
         return <Dashboard />;
     }
@@ -72,7 +110,7 @@ const App: React.FC = () => {
   // Main application layout
   return (
     <div className="min-h-screen flex flex-col lg:flex-row bg-gray-100">
-      <Sidebar onSelectView={setActiveView} activeView={activeView} onLogout={handleLogout} currentUser={currentUser} />
+      <Sidebar onSelectView={handleSelectView} activeView={activeView} onLogout={handleLogout} currentUser={currentUser} />
       <div className="flex-1 flex flex-col">
         <Header currentUser={currentUser} onLogout={handleLogout} />
         <main className="flex-1 p-4 lg:ml-64 relative"> {/* Adjust margin for sidebar */}

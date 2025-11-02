@@ -8,6 +8,7 @@ export interface LatLng {
 export interface User {
   id: string;
   username: string;
+  email: string; // Added email for Firebase Authentication
   role: 'supervisor' | 'salesRep' | 'admin';
   name: string;
   supervisorId?: string; // If user is a sales rep
@@ -110,6 +111,8 @@ export enum View {
   LiveMap = 'LiveMap', // New view for live tracking
   AddVisit = 'AddVisit',
   AddCustomer = 'AddCustomer',
+  SupervisorDashboard = 'SupervisorDashboard', // New view for supervisor-specific dashboard
+  AdminPanel = 'AdminPanel', // New view for admin control panel
 }
 
 export interface ChartDataPoint {

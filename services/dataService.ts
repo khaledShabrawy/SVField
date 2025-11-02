@@ -1,10 +1,35 @@
 // services/dataService.ts
 import { GoogleGenAI } from "@google/genai";
 import { AgentLocation, Customer, KpiData, LatLng, SalesRep, Supervisor, User, Visit, VisitType } from '../types';
+import { auth, db } from '../firebase'; // Import Firebase instances
+import {
+  signInWithEmailAndPassword,
+  signOut,
+} from "firebase/auth";
+import {
+  collection,
+  addDoc,
+  getDocs,
+  doc,
+  getDoc,
+  setDoc,
+  deleteDoc,
+  query,
+  where,
+  updateDoc
+} from "firebase/firestore";
 
 // Initialize GoogleGenAI for the AI chat assistant
 const ai = new GoogleGenAI({ apiKey: process.env.API_KEY });
 const CHAT_MODEL = 'gemini-2.5-flash';
+
+// --- MOCK DATA (for initial state/fallback, will be mostly replaced by Firebase) ---
+// Update MOCK_USERS to use email as identifier for Firebase login compatibility
+const MOCK_USERS: User[] = [
+  { id: 'admin_uid', username: 'admin', email: 'admin@example.com', role: 'admin', name: 'مدير النظام' },
+  { id: 'sup1_uid', username: 'ahmed', email: 'ahmed@example.com', role: 'supervisor', name: 'أحمد محمود', region: 'القاهرة', supervisorId: 'sup1' },
+  { id: 'rep1_uid', username: 'mohamed', email: 'mohamed@example.com', role: 'salesRep', name: 'محمد جمال', region: 'القاهرة', supervisorId: 'rep1' },
+];
 
 const MOCK_SUPERVISORS: Supervisor[] = [
   { id: 'sup1', name: 'أحمد محمود', region: 'القاهرة' },
@@ -17,12 +42,6 @@ const MOCK_SALES_REPS: SalesRep[] = [
   { id: 'rep2', supervisorId: 'sup1', name: 'سارة حسن', region: 'القاهرة' },
   { id: 'rep3', supervisorId: 'sup2', name: 'علياء طارق', region: 'الجيزة' },
   { id: 'rep4', supervisorId: 'sup3', name: 'محمود السيد', region: 'الاسكندرية' },
-];
-
-const MOCK_USERS: User[] = [
-  { id: 'user_admin', username: 'admin', role: 'admin', name: 'مدير النظام' },
-  { id: 'user_sup1', username: 'ahmed', role: 'supervisor', name: 'أحمد محمود', region: 'القاهرة', supervisorId: 'sup1' },
-  { id: 'user_rep1', username: 'mohamed', role: 'salesRep', name: 'محمد جمال', region: 'القاهرة', supervisorId: 'sup1' },
 ];
 
 const MOCK_CUSTOMERS: Customer[] = [
@@ -84,106 +103,188 @@ const MOCK_AGENT_LOCATIONS: AgentLocation[] = [
   { id: 'rep3', name: 'علياء طارق', type: 'salesRep', currentLocation: { latitude: 30.04, longitude: 31.21 }, lastUpdated: new Date().toISOString(), visitsCompletedToday: 1, routeCompliancePercentage: 80 },
 ];
 
-let supervisors: Supervisor[] = [...MOCK_SUPERVISORS];
-let salesReps: SalesRep[] = [...MOCK_SALES_REPS];
-let customers: Customer[] = [...MOCK_CUSTOMERS];
-let visits: Visit[] = [...MOCK_VISITS];
-let users: User[] = [...MOCK_USERS];
 let agentLocations: AgentLocation[] = [...MOCK_AGENT_LOCATIONS];
 
-// Utility to simulate async operations
-const simulateDelay = (ms = 500) => new Promise(resolve => setTimeout(resolve, ms));
+// --- Firebase Collections ---
+const usersCollection = collection(db, "users");
+const supervisorsCollection = collection(db, "supervisors");
+const salesRepsCollection = collection(db, "salesReps");
+const customersCollection = collection(db, "customers");
+const visitsCollection = collection(db, "visits");
+
 
 export const dataService = {
-  // Authentication
-  login: async (username: string, password: string): Promise<User | null> => {
-    await simulateDelay();
-    // In a real app, you'd hash the password and check against a secure store.
-    // For this mock, a simple hardcoded check.
-    const user = users.find(u => u.username === username);
-    if (user && password === 'password') { // Assuming 'password' is the default for all mock users
-      return { ...user };
+  // --- Authentication ---
+  login: async (email: string, password: string): Promise<User | null> => {
+    try {
+      const userCredential = await signInWithEmailAndPassword(auth, email, password);
+      const user = userCredential.user;
+
+      const userDoc = await getDoc(doc(usersCollection, user.uid));
+      if (userDoc.exists()) {
+        return { id: user.uid, ...userDoc.data() } as User;
+      } else {
+        // If user not in 'users' collection, but authenticated, log them out.
+        await signOut(auth);
+        throw new Error('User profile not found in database.');
+      }
+    } catch (error) {
+      console.error("Firebase login error:", error);
+      throw error;
     }
-    return null;
   },
 
-  // Supervisors
+  logout: async (): Promise<void> => {
+    try {
+      await signOut(auth);
+    } catch (error) {
+      console.error("Firebase logout error:", error);
+      throw error;
+    }
+  },
+
+  // --- Supervisors ---
   getSupervisors: async (): Promise<Supervisor[]> => {
-    await simulateDelay();
-    return [...supervisors];
+    const q = query(supervisorsCollection);
+    const querySnapshot = await getDocs(q);
+    return querySnapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })) as Supervisor[];
   },
 
-  // Sales Representatives
+  getSupervisorById: async (id: string): Promise<Supervisor | undefined> => {
+    const docRef = doc(supervisorsCollection, id);
+    const docSnap = await getDoc(docRef);
+    if (docSnap.exists()) {
+      return { id: docSnap.id, ...docSnap.data() } as Supervisor;
+    }
+    return undefined;
+  },
+
+  addSupervisor: async (newSupervisor: Omit<Supervisor, 'id'>): Promise<Supervisor> => {
+    const docRef = await addDoc(supervisorsCollection, newSupervisor);
+    return { id: docRef.id, ...newSupervisor };
+  },
+
+  updateSupervisor: async (updatedSupervisor: Supervisor): Promise<Supervisor> => {
+    const docRef = doc(supervisorsCollection, updatedSupervisor.id);
+    await setDoc(docRef, updatedSupervisor);
+    return updatedSupervisor;
+  },
+
+  deleteSupervisor: async (id: string): Promise<void> => {
+    // Delete associated sales reps first
+    const salesRepsToDeleteQuery = query(salesRepsCollection, where("supervisorId", "==", id));
+    const salesRepsSnapshot = await getDocs(salesRepsToDeleteQuery);
+    const deleteSalesRepPromises = salesRepsSnapshot.docs.map(d => deleteDoc(doc(salesRepsCollection, d.id)));
+    await Promise.all(deleteSalesRepPromises);
+
+    // Then delete the supervisor
+    const docRef = doc(supervisorsCollection, id);
+    await deleteDoc(docRef);
+  },
+
+  // --- Sales Representatives ---
   getSalesReps: async (): Promise<SalesRep[]> => {
-    await simulateDelay();
-    return [...salesReps];
+    const q = query(salesRepsCollection);
+    const querySnapshot = await getDocs(q);
+    return querySnapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })) as SalesRep[];
   },
   getSalesRepsBySupervisorId: async (supervisorId: string): Promise<SalesRep[]> => {
-    await simulateDelay();
-    return salesReps.filter(rep => rep.supervisorId === supervisorId);
+    const q = query(salesRepsCollection, where("supervisorId", "==", supervisorId));
+    const querySnapshot = await getDocs(q);
+    return querySnapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })) as SalesRep[];
   },
 
-  // Customers
+  addSalesRep: async (newSalesRep: Omit<SalesRep, 'id'>): Promise<SalesRep> => {
+    const docRef = await addDoc(salesRepsCollection, newSalesRep);
+    return { id: docRef.id, ...newSalesRep };
+  },
+
+  updateSalesRep: async (updatedSalesRep: SalesRep): Promise<SalesRep> => {
+    const docRef = doc(salesRepsCollection, updatedSalesRep.id);
+    await setDoc(docRef, updatedSalesRep);
+    return updatedSalesRep;
+  },
+
+  deleteSalesRep: async (id: string): Promise<void> => {
+    const docRef = doc(salesRepsCollection, id);
+    await deleteDoc(docRef);
+  },
+
+  // --- Customers ---
   getCustomers: async (): Promise<Customer[]> => {
-    await simulateDelay();
-    return [...customers];
+    const q = query(customersCollection);
+    const querySnapshot = await getDocs(q);
+    return querySnapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })) as Customer[];
   },
   addCustomer: async (newCustomer: Omit<Customer, 'id'>): Promise<Customer> => {
-    await simulateDelay();
-    const customer: Customer = { id: `cust${Date.now()}`, ...newCustomer };
-    customers.push(customer);
-    return customer;
+    const docRef = await addDoc(customersCollection, newCustomer);
+    return { id: docRef.id, ...newCustomer };
   },
   updateCustomer: async (updatedCustomer: Customer): Promise<Customer> => {
-    await simulateDelay();
-    const index = customers.findIndex(c => c.id === updatedCustomer.id);
-    if (index !== -1) {
-      customers[index] = updatedCustomer;
-      return updatedCustomer;
-    }
-    throw new Error('Customer not found');
+    const docRef = doc(customersCollection, updatedCustomer.id);
+    await setDoc(docRef, updatedCustomer); // Use setDoc to replace, or updateDoc to merge
+    return updatedCustomer;
   },
 
-  // Visits
+  // --- Visits ---
   getVisits: async (): Promise<Visit[]> => {
-    await simulateDelay();
-    return [...visits];
+    const q = query(visitsCollection);
+    const querySnapshot = await getDocs(q);
+    return querySnapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })) as Visit[];
   },
   getVisitById: async (id: string): Promise<Visit | undefined> => {
-    await simulateDelay();
-    return visits.find(v => v.id === id);
+    const docRef = doc(visitsCollection, id);
+    const docSnap = await getDoc(docRef);
+    if (docSnap.exists()) {
+      return { id: docSnap.id, ...docSnap.data() } as Visit;
+    }
+    return undefined;
   },
   getPlannedVisitsBySupervisorId: async (supervisorId: string): Promise<Visit[]> => {
-    await simulateDelay();
-    return visits.filter(visit => visit.supervisorId === supervisorId && visit.type === VisitType.Planned);
+    const q = query(visitsCollection, where("supervisorId", "==", supervisorId), where("type", "==", VisitType.Planned));
+    const querySnapshot = await getDocs(q);
+    return querySnapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })) as Visit[];
   },
+
+  getVisitsBySupervisorId: async (supervisorId: string): Promise<Visit[]> => {
+    const q = query(visitsCollection, where("supervisorId", "==", supervisorId));
+    const querySnapshot = await getDocs(q);
+    return querySnapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })) as Visit[];
+  },
+
   addVisit: async (newVisit: Omit<Visit, 'id'>): Promise<Visit> => {
-    await simulateDelay();
-    const visit: Visit = { id: `visit${Date.now()}`, ...newVisit };
-    visits.push(visit);
-    return visit;
+    const docRef = await addDoc(visitsCollection, newVisit);
+    return { id: docRef.id, ...newVisit };
   },
   updateVisit: async (updatedVisit: Visit): Promise<Visit> => {
-    await simulateDelay();
-    const index = visits.findIndex(v => v.id === updatedVisit.id);
-    if (index !== -1) {
-      visits[index] = updatedVisit;
-      return updatedVisit;
-    }
-    throw new Error('Visit not found');
+    const docRef = doc(visitsCollection, updatedVisit.id);
+    await setDoc(docRef, updatedVisit); // Use setDoc to replace, or updateDoc to merge
+    return updatedVisit;
   },
 
-  // KPIs
-  getKpiData: async (): Promise<KpiData[]> => {
-    await simulateDelay();
+  // --- KPIs ---
+  getKpiData: async (supervisorId?: string): Promise<KpiData[]> => {
+    const allSupervisors = await dataService.getSupervisors();
+    const allVisits = await dataService.getVisits();
+    const allCustomers = await dataService.getCustomers(); // To simulate new customers if needed
+    
+    let filteredSupervisors = supervisorId
+      ? allSupervisors.filter(sup => sup.id === supervisorId)
+      : allSupervisors;
+
     const kpis: KpiData[] = [];
 
-    supervisors.forEach(supervisor => {
-      const supervisorVisits = visits.filter(v => v.supervisorId === supervisor.id);
+    for (const supervisor of filteredSupervisors) {
+      const supervisorVisits = allVisits.filter(v => v.supervisorId === supervisor.id);
       const completedVisits = supervisorVisits.filter(v => v.isCompleted).length;
       const totalPlannedVisits = supervisorVisits.filter(v => v.type === VisitType.Planned).length;
 
-      const newCustomers = Math.floor(Math.random() * 5); // Simulated
+      // Simulate new customers added by this supervisor's team
+      // For a real app, 'newCustomersAdded' would be tracked more explicitly, e.g., in a customer record field.
+      const newCustomers = allCustomers.filter(c => 
+        supervisorVisits.some(v => v.customerId === c.id && new Date(v.date).getMonth() === new Date().getMonth()) // Example: customers visited this month
+      ).length;
+
 
       const actualVisits = supervisorVisits.filter(v => v.type === VisitType.Actual || (v.type === VisitType.Planned && v.isCompleted));
       const uniqueVisitDates = new Set(actualVisits.map(v => new Date(v.date).toDateString())).size;
@@ -212,16 +313,57 @@ export const dataService = {
         onTimeExecutionPercentage: parseFloat(onTimeExecutionPercentage.toFixed(1)),
         planogramAccuracyPercentage: parseFloat(planogramAccuracyPercentage.toFixed(1)),
       });
-    });
+    }
 
     return kpis;
   },
 
-  // Live Map Agent Locations
+  // --- Live Map Agent Locations (still mocked for movement simulation) ---
   getAgentLocations: async (): Promise<AgentLocation[]> => {
-    await simulateDelay(200); // Shorter delay for live data
-    // Simulate some movement
-    const updatedLocations = agentLocations.map(agent => ({
+    // In a real Firebase setup, these would be fetched from a 'agentLocations' collection
+    // and updated in real-time via background processes or client-side updates.
+    // For now, we keep the mock simulation for dynamic movement.
+    // A real implementation would query Firestore for locations.
+    const fetchedSupervisors = await dataService.getSupervisors();
+    const fetchedSalesReps = await dataService.getSalesReps();
+    const allVisits = await dataService.getVisits();
+
+    const allAgents: AgentLocation[] = [];
+
+    // Add supervisors to agents
+    for (const sup of fetchedSupervisors) {
+      const supVisitsToday = allVisits.filter(v => v.supervisorId === sup.id && v.isCompleted && v.date === new Date().toISOString().split('T')[0]).length;
+      const existingAgent = agentLocations.find(a => a.id === sup.id && a.type === 'supervisor');
+      
+      allAgents.push({
+        id: sup.id,
+        name: sup.name,
+        type: 'supervisor',
+        currentLocation: existingAgent?.currentLocation || { latitude: 30.05 + (Math.random() - 0.5) * 0.1, longitude: 31.25 + (Math.random() - 0.5) * 0.1 },
+        lastUpdated: existingAgent?.lastUpdated || new Date().toISOString(),
+        visitsCompletedToday: supVisitsToday,
+        routeCompliancePercentage: existingAgent?.routeCompliancePercentage || Math.floor(Math.random() * 30) + 70, // Mock compliance
+      });
+    }
+
+    // Add sales reps to agents
+    for (const rep of fetchedSalesReps) {
+      const repVisitsToday = allVisits.filter(v => v.salesRepId === rep.id && v.isCompleted && v.date === new Date().toISOString().split('T')[0]).length;
+      const existingAgent = agentLocations.find(a => a.id === rep.id && a.type === 'salesRep');
+
+      allAgents.push({
+        id: rep.id,
+        name: rep.name,
+        type: 'salesRep',
+        currentLocation: existingAgent?.currentLocation || { latitude: 30.01 + (Math.random() - 0.5) * 0.1, longitude: 31.22 + (Math.random() - 0.5) * 0.1 },
+        lastUpdated: existingAgent?.lastUpdated || new Date().toISOString(),
+        visitsCompletedToday: repVisitsToday,
+        routeCompliancePercentage: existingAgent?.routeCompliancePercentage || Math.floor(Math.random() * 30) + 70, // Mock compliance
+      });
+    }
+
+    // Simulate some movement for existing agents in the local state
+    const updatedLocations = allAgents.map(agent => ({
       ...agent,
       currentLocation: {
         latitude: agent.currentLocation.latitude + (Math.random() - 0.5) * 0.002,
@@ -229,13 +371,18 @@ export const dataService = {
       },
       lastUpdated: new Date().toISOString(),
     }));
-    agentLocations = updatedLocations;
-    return [...agentLocations];
+    agentLocations = updatedLocations; // Update the local mock state for next call
+    return updatedLocations;
   },
+  
+  // No simulateDelay for agent locations, as it's meant to be live/fast.
+  // We simulate delays for other Firebase operations to reflect network latency.
+  // Original line 383: ), was here and removed.
 
-  // AI Insights for Dashboard
+  // AI Insights for Dashboard (still mocked)
   getAIInsights: async (type: 'summary' | 'expansion' | 'alerts'): Promise<string> => {
-    await simulateDelay(1000);
+    // In a real app, this would be generated by a backend AI service based on actual data
+    await new Promise(resolve => setTimeout(resolve, 1000));
     switch (type) {
       case 'summary':
         return `ملخص الأداء الأسبوعي: شهدت منطقة القاهرة أعلى نسبة إنجاز للزيارات بنسبة 90%، بينما سجلت الجيزة أدنى نسبة امتثال للبلانوجرام بـ 75%. تحتاج الإسكندرية إلى زيادة في معدل الزيارات اليومية.`;
@@ -247,10 +394,12 @@ export const dataService = {
         return 'لا توجد رؤى متاحة.';
     }
   },
+  // Original line 399: ), was here and removed.
 
-  // Simulate Planogram AI Analysis
+  // Simulate Planogram AI Analysis (still mocked)
   analyzePlanogram: async (base64Image: string): Promise<{ complianceScore: number; feedback: string }> => {
-    await simulateDelay(2000); // Simulate AI processing time
+    // In a real app, this would send the image to a vision AI API
+    await new Promise(resolve => setTimeout(resolve, 2000)); // Simulate AI processing time
     const score = Math.floor(Math.random() * 40) + 60; // Score between 60 and 99
     let feedback = '';
     if (score >= 90) {
@@ -264,6 +413,7 @@ export const dataService = {
     }
     return { complianceScore: score, feedback };
   },
+  // Original line 417: ), was here and removed.
 
   // Gemini API Chat Assistant
   generateAIChatResponse: async (prompt: string): Promise<string> => {
